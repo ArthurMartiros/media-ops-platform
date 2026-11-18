@@ -93,7 +93,7 @@ resource "aws_s3_bucket_policy" "cloudfront_access" {
 resource "aws_cloudfront_public_key" "this" {
   name        = "${var.project_name}-${var.environment}-signing-key"
   comment     = "RSA public key for CloudFront signed cookies"
-  encoded_key = file("${path.root}/../../../../secrets/cloudfront/cloudfront-public-key.pem")
+  encoded_key = file("${path.root}/../../keys/cloudfront-public-key.pem")
 }
 
 resource "aws_cloudfront_key_group" "this" {

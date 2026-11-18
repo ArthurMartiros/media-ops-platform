@@ -9,8 +9,11 @@ override.tf.json
 *_override.tf
 *_override.tf.json
 
-# Secrets
+# Private keys
 *.pem
+!infrastructure/terraform/keys/cloudfront-public-key.pem
+
+# Secrets
 *.key
 *.p12
 *.pfx
@@ -38,7 +41,6 @@ secrets/
 
 # Secrets and private keys
 secrets/
-*.pem
 *.key
 3rd-party-keys.txt
 .env
