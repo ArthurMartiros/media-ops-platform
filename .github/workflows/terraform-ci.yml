@@ -18,7 +18,7 @@ on:
 
 permissions:
   contents: read
-  id-token: write
+  # id-token: write
 
 jobs:
   validate:
@@ -111,17 +111,17 @@ jobs:
       - name: Terraform Init
         run: terraform init -input=false
 
+     
       - name: Terraform Plan
         run: terraform plan -no-color -out=tfplan
 
       - name: Generate readable Terraform Plan
-        working-directory: infrastructure/terraform/environments/${{ matrix.environment }}
         run: terraform show -no-color tfplan > tfplan.txt
-        
+
       - name: Upload Terraform Plan Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: terraform-plan-${{ matrix.environment }}
-          path: tfplan.txt
+          name: terraform-plan-dev
+          path: infrastructure/terraform/environments/dev/tfplan.txt
           retention-days: 1
           if-no-files-found: error
