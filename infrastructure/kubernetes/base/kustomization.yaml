@@ -1,6 +1,9 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
+# Environment-agnostic API resources. No database and no storage-driver
+# configuration lives here: each overlay adds its own (the local overlay's
+# "api" layer points the API at the in-cluster PostgreSQL).
 resources:
   - deployment.yaml
   - service.yaml

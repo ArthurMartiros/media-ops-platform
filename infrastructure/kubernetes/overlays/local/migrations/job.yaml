@@ -1,0 +1,61 @@
+# Job pod templates are immutable. The name carries a revision suffix: bump it
+# (e.g. -v2) whenever migrations must run again, such as after loading a new
+# media-api:local image. See docs/deployment/local-postgres.md.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: media-api-migrate-v1
+  labels:
+    app.kubernetes.io/name: media-api-migrate
+    app.kubernetes.io/component: migration
+spec:
+  backoffLimit: 6
+  activeDeadlineSeconds: 600
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      # Deliberately NOT "app: media-api", so the API Service and topology
+      # spread constraints never select migration pods.
+      labels:
+        app.kubernetes.io/name: media-api-migrate
+        app.kubernetes.io/component: migration
+    spec:
+      restartPolicy: Never
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: media-api:local
+          imagePullPolicy: IfNotPresent
+          command:
+            - /usr/local/bin/media-api
+          args:
+            - migrate
+            - up
+          env:
+            - name: APP_ENV
+              value: "local"
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: media-api-db-migrator
+                  key: DATABASE_URL
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            capabilities:
+              drop:
+                - ALL

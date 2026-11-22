@@ -21,6 +21,9 @@ spec:
       labels:
         app: media-api
     spec:
+      # Keep Docker-link style env vars (e.g. POSTGRES_PORT=tcp://...) out of
+      # the container; they can collide with application configuration.
+      enableServiceLinks: false
       topologySpreadConstraints:
         - maxSkew: 1
           topologyKey: kubernetes.io/hostname

@@ -1,0 +1,20 @@
+# Strategic merge patch: env entries merge by name, so these two variables
+# are appended and every other Deployment setting is left untouched.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: media-api
+spec:
+  template:
+    spec:
+      containers:
+        - name: media-api
+          env:
+            - name: APP_STORAGE_DRIVER
+              value: "postgres"
+            # Runtime role (media_api_app) connection string; never inline it.
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: media-api-db-runtime
+                  key: DATABASE_URL

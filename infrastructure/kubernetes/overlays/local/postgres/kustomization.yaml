@@ -1,0 +1,22 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Local-only PostgreSQL for the Kind cluster. Never referenced by the base.
+# Credentials come from the pre-existing Secret "postgres-bootstrap".
+namespace: default
+
+resources:
+  - pvc.yaml
+  - service.yaml
+  - deployment.yaml
+
+configMapGenerator:
+  - name: postgres-initdb
+    files:
+      - initdb/10-media-api-roles.sh
+    options:
+      # Stable name: the script only runs on first initialisation, so a
+      # content change must not force a Postgres restart.
+      disableNameSuffixHash: true
+      labels:
+        app: postgres
