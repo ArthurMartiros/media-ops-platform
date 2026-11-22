@@ -1,0 +1,114 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: media-api
+  labels:
+    app: media-api
+spec:
+  replicas: 2
+
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+      
+  selector:
+    matchLabels:
+      app: media-api
+  template:
+    metadata:
+      labels:
+        app: media-api
+    spec:
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          # whenUnsatisfiable: ScheduleAnyway
+          whenUnsatisfiable: DoNotSchedule
+          nodeTaintsPolicy: Honor
+          labelSelector:
+            matchLabels:
+              app: media-api
+
+      containers:
+        - name: media-api
+          image: media-api:local
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: APP_ENV
+              value: "local"
+            - name: APP_PORT
+              value: "8080"
+            - name: APP_LOG_LEVEL
+              value: "info"
+            - name: JWT_ISSUER
+              value: "https://dev-idp.local/"
+            - name: JWT_AUDIENCE
+              value: "media-api"
+            - name: JWT_JWKS_FILE
+              value: "/run/secrets/dev_jwks"
+            - name: JWT_ALLOWED_ALGORITHMS
+              value: "RS256"
+            - name: CLOUDFRONT_DOMAIN
+              value: "d3afz8xjcbz2in.cloudfront.net"
+            - name: CLOUDFRONT_PUBLIC_KEY_ID
+              value: "KDEVPLACEHOLDER"
+            - name: CLOUDFRONT_PRIVATE_KEY_SOURCE
+              value: "file"
+            - name: CLOUDFRONT_PRIVATE_KEY_PATH
+              value: "/run/secrets/cloudfront_private_key"
+            - name: CLOUDFRONT_COOKIE_SECURE
+              value: "false"
+            - name: CLOUDFRONT_COOKIE_SAME_SITE
+              value: "Lax"
+            - name: CLOUDFRONT_POLICY_TTL_SECONDS
+              value: "300"
+          volumeMounts:
+            - name: app-secrets
+              mountPath: /run/secrets
+              readOnly: true
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            failureThreshold: 12
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 2
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            capabilities:
+              drop:
+                - ALL
+      volumes:
+        - name: app-secrets
+          secret:
+            secretName: media-api-secrets
