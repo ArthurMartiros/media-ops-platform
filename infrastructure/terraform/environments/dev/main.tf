@@ -51,3 +51,23 @@ module "cloudfront" {
   bucket_name = module.s3.bucket_id
   bucket_arn  = module.s3.bucket_arn
 }
+
+
+module "github_ecr_publisher" {
+  source = "../../modules/github-ecr-publisher"
+
+  role_name = "GitHubActions-ECR-media-api"
+
+  oidc_provider_arn = "arn:aws:iam::099989192901:oidc-provider/token.actions.githubusercontent.com"
+
+  github_subject = "repo:ArthurMartiros@74272558/media-ops-platform@1462870043:ref:refs/heads/main"
+
+  repository_arn = "arn:aws:ecr:eu-central-1:099989192901:repository/media-api"
+
+  tags = {
+    Project     = "MediaOpsPlatform"
+    Environment = "dev"
+    ManagedBy   = "Terraform"
+    Purpose     = "GitHubActionsECRPublishing"
+  }
+}
