@@ -60,6 +60,8 @@ resource "aws_cloudfront_distribution" "this" {
   }
 }
 
+# The bucket's only policy (a bucket has exactly one; never add a second
+# aws_s3_bucket_policy for this bucket elsewhere, it would overwrite this one).
 resource "aws_s3_bucket_policy" "cloudfront_access" {
   bucket = var.bucket_name
 
@@ -67,6 +69,8 @@ resource "aws_s3_bucket_policy" "cloudfront_access" {
     Version = "2012-10-17"
     Statement = [
       {
+        # Served media only. Source uploads (e.g. uploads/*) are never
+        # readable through CloudFront.
         Sid    = "AllowCloudFrontServicePrincipalReadOnly"
         Effect = "Allow"
 
@@ -78,11 +82,30 @@ resource "aws_s3_bucket_policy" "cloudfront_access" {
           "s3:GetObject"
         ]
 
-        Resource = "${var.bucket_arn}/*"
+        Resource = "${var.bucket_arn}/${var.media_path_prefix}/*"
 
         Condition = {
           StringEquals = {
             "AWS:SourceArn" = aws_cloudfront_distribution.this.arn
+          }
+        }
+      },
+      {
+        # Reject any request not made over TLS, from every principal.
+        # CloudFront reaches S3 REST origins with the viewer's protocol, and
+        # viewer_protocol_policy is redirect-to-https, so origin fetches are
+        # always HTTPS. Keep it that way (never "allow-all").
+        Sid       = "DenyInsecureTransport"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:*"
+        Resource = [
+          var.bucket_arn,
+          "${var.bucket_arn}/*"
+        ]
+        Condition = {
+          Bool = {
+            "aws:SecureTransport" = "false"
           }
         }
       }

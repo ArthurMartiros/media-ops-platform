@@ -72,10 +72,50 @@ jobs:
       - name: Terraform Validate
         run: terraform validate -no-color
 
+  # Offline module checks (mocked AWS provider, no credentials). Covers
+  # modules that dev does not instantiate yet, such as the runtime role.
+  module-tests:
+    name: Terraform Module Tests (${{ matrix.module }})
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+
+    strategy:
+      fail-fast: false
+      matrix:
+        module:
+          - iam
+          - cloudfront
+
+    defaults:
+      run:
+        working-directory: infrastructure/terraform/modules/${{ matrix.module }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.17.2"
+
+      - name: Terraform Init (without backend)
+        run: terraform init -backend=false -input=false
+
+      - name: Terraform Validate
+        run: terraform validate -no-color
+
+      - name: Terraform Test
+        run: terraform test -no-color
+
   plan:
     name: Terraform Plan
     runs-on: ubuntu-latest
-    needs: validate
+    needs:
+      - validate
+      - module-tests
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
 
     permissions:
