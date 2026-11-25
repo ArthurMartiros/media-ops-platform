@@ -40,6 +40,14 @@ module "s3" {
   bucket_name  = "${var.project_name}-${var.environment}-${data.aws_caller_identity.current.account_id}"
   project_name = var.project_name
   environment  = var.environment
+
+  # Browser upload origins. Empty until the dev player origin is decided;
+  # no CORS configuration is created while empty.
+  upload_cors_allowed_origins = []
+
+  # Noncurrent source versions are kept until processing defines its maximum
+  # delay (queueing plus retries); see docs/security/media-bucket-access.md.
+  uploads_noncurrent_version_expiration_days = null
 }
 
 module "cloudfront" {

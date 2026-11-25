@@ -87,6 +87,7 @@ jobs:
         module:
           - iam
           - cloudfront
+          - s3
 
     defaults:
       run:
