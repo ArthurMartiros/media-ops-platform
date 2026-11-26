@@ -88,6 +88,7 @@ jobs:
           - iam
           - cloudfront
           - s3
+          - security-groups
 
     defaults:
       run:
