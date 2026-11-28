@@ -25,8 +25,10 @@ data.
 - **After every credential change:** a `db_credentials_version` bump, or any
   plan that creates or replaces `aws_secretsmanager_secret_version.db`. Until
   it runs, the app and migrations cannot log in.
-- **After every release that adds migrations.** First set `media_api_image` to
-  the new digest and apply, so the task definition runs the new image. If the
+- **After every release that adds migrations.** First set `db_init_image` in
+  `infrastructure/terraform/environments/dev/release.auto.tfvars` to the new
+  digest and apply, so the task definition runs the new image. Only then move
+  `api_image` (see [dev-api.md](dev-api.md#releasing-a-new-image)). If the
   release changes `deployments/postgres/roles.sql`, resync the copy first (see
   [roles.sql copy](#rolessql-copy)).
 
@@ -67,7 +69,9 @@ AWS_PROFILE=<profile> infrastructure/scripts/run-db-init.sh
   `db_init_network_configuration` with
   `terraform -chdir=infrastructure/terraform/environments/dev output -raw`.
   This needs an initialized directory and read access to the state backend.
-- uses `AWS_PROFILE`, defaulting to `securemedia`.
+- uses an explicitly set `AWS_PROFILE`; otherwise environment credentials
+  (for example GitHub Actions OIDC) if present; otherwise the `securemedia`
+  profile.
 - launches **exactly one** task: `FARGATE`, platform `1.4.0`, `--count 1`,
   `--started-by db-init-manual`. If RunTask reports failures or anything
   other than one task, it stops. It never retries or launches a second task.

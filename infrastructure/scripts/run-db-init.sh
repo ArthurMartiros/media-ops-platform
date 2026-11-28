@@ -12,7 +12,10 @@
 #   access to the Terraform state backend).
 # - If the waiter fails and the task is not STOPPED, exits non-zero with a
 #   warning not to rerun while it may still be running.
-# - AWS_PROFILE defaults to "securemedia"; an explicitly set value is kept.
+# - Credentials: an explicitly set AWS_PROFILE is kept. Otherwise, if
+#   environment credentials are present (for example GitHub Actions OIDC via
+#   aws-actions/configure-aws-credentials), they are used and no profile is
+#   set. Only when neither exists does AWS_PROFILE default to "securemedia".
 # - Launches exactly one task and never retries or launches a second one.
 # - Prints only identifiers, statuses, exit codes and stop reasons: never
 #   environment variables, secret values or credentials.
@@ -30,7 +33,17 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 TF_DIR="${REPO_ROOT}/infrastructure/terraform/environments/dev"
 
-export AWS_PROFILE="${AWS_PROFILE:-securemedia}"
+# Never force a profile over environment credentials: a profile that does not
+# exist on the runner makes both the AWS CLI and the Terraform S3 backend fail.
+if [[ -n "${AWS_PROFILE:-}" ]]; then
+  CREDENTIAL_SOURCE="profile ${AWS_PROFILE}"
+elif [[ -n "${AWS_ACCESS_KEY_ID:-}" || -n "${AWS_WEB_IDENTITY_TOKEN_FILE:-}" \
+     || -n "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}" || -n "${AWS_CONTAINER_CREDENTIALS_RELATIVE_URI:-}" ]]; then
+  CREDENTIAL_SOURCE="environment credentials"
+else
+  export AWS_PROFILE="securemedia"
+  CREDENTIAL_SOURCE="profile securemedia (default)"
+fi
 export AWS_PAGER=""
 
 die() { echo "ERROR: $*" >&2; exit "${2:-1}"; }
@@ -72,7 +85,7 @@ else
   EXPECTED_CLUSTER_ARN="arn:${ARN_PARTITION}:ecs:${REGION}:${ARN_ACCOUNT}:cluster/${CLUSTER}"
 fi
 
-echo "Profile:         ${AWS_PROFILE}"
+echo "Credentials:     ${CREDENTIAL_SOURCE}"
 echo "Region:          ${REGION}"
 echo "Cluster:         ${CLUSTER}"
 echo "Task definition: ${TASK_DEF}"

@@ -36,6 +36,13 @@ mock_provider "aws" {
   }
 }
 
+# Image variables have no defaults (release.auto.tfvars sets them in real
+# plans). Distinct test digests show which task uses which variable.
+variables {
+  db_init_image = "099989192901.dkr.ecr.eu-central-1.amazonaws.com/media-api@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+  api_image     = "099989192901.dkr.ecr.eu-central-1.amazonaws.com/media-api@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+}
+
 run "execution_role_uses_default_boundary" {
   command = plan
 

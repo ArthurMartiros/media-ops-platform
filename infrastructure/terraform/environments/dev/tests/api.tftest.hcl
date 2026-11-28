@@ -109,6 +109,13 @@ mock_provider "aws" {
   }
 }
 
+# Image variables have no defaults (release.auto.tfvars sets them in real
+# plans). Distinct test digests show which task uses which variable.
+variables {
+  db_init_image = "099989192901.dkr.ecr.eu-central-1.amazonaws.com/media-api@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+  api_image     = "099989192901.dkr.ecr.eu-central-1.amazonaws.com/media-api@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+}
+
 run "task_definition" {
   command = plan
 
@@ -126,6 +133,14 @@ run "task_definition" {
 
   assert {
     condition = (
+      aws_ecs_task_definition.api.skip_destroy == true &&
+      !coalesce(aws_ecs_task_definition.db_init.skip_destroy, false)
+    )
+    error_message = "the API task definition keeps superseded revisions (skip_destroy); DB-init does not"
+  }
+
+  assert {
+    condition = (
       aws_ecs_task_definition.api.execution_role_arn == "arn:aws:iam::099989192901:role/media-ops-platform-dev-api-execution" &&
       aws_ecs_task_definition.api.task_role_arn == "arn:aws:iam::099989192901:role/media-ops-platform-dev-api-task"
     )
@@ -137,7 +152,7 @@ run "task_definition" {
       length(jsondecode(aws_ecs_task_definition.api.container_definitions)) == 1 &&
       jsondecode(aws_ecs_task_definition.api.container_definitions)[0].name == "media-api" &&
       jsondecode(aws_ecs_task_definition.api.container_definitions)[0].essential == true &&
-      jsondecode(aws_ecs_task_definition.api.container_definitions)[0].image == var.media_api_image &&
+      jsondecode(aws_ecs_task_definition.api.container_definitions)[0].image == var.api_image &&
       can(regex("@sha256:[0-9a-f]{64}$", jsondecode(aws_ecs_task_definition.api.container_definitions)[0].image))
     )
     error_message = "one essential container running the digest-pinned media-api image"

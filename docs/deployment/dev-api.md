@@ -52,8 +52,8 @@ startup unless all of these hold:
 
 1. The CloudFront private-key secret holds a plaintext, unencrypted RSA PEM
    (not JSON) that matches the CloudFront public key.
-2. [DB init](dev-database-init.md) has run successfully with the same
-   `media_api_image` digest.
+2. [DB init](dev-database-init.md) has run successfully with the
+   `db_init_image` that `api_image` is being moved to.
 3. The task can assume its execution role (confirmed by a successful
    register-user run, which uses the same trust conditions).
 
@@ -81,10 +81,34 @@ circuit breaker stops it.
 | Execution role | `media-ops-platform-dev-api-execution` | Used by ECS: pull the image, write logs, inject `DATABASE_URL` |
 | Task role | `media-ops-platform-dev-api-task` | Used by media-api: presigned uploads, read the CloudFront signing key |
 
-**Image:** `var.media_api_image`, the same digest-pinned private-ECR image as
-the DB-init `migrate` step. To deploy a new release, set the new digest and
-apply; both tasks then use it. Run [DB init](dev-database-init.md) first if
-the release adds migrations.
+**Image:** `var.api_image`, a digest-pinned private-ECR image. The DB-init
+`migrate` step uses its own variable, `db_init_image`, so the database can be
+migrated before the API moves to a new image. Both are set only in
+`environments/dev/release.auto.tfvars`; see [Releasing a new image](#releasing-a-new-image).
+
+### Releasing a new image
+
+Use the `image_uri` output of the `publish` job in
+`.github/workflows/publish-api.yml`
+(`099989192901.dkr.ecr.eu-central-1.amazonaws.com/media-api@sha256:…`).
+
+1. **Migrate first.** Set `db_init_image` to the new `image_uri` in
+   `release.auto.tfvars`. Plan: expect only `aws_ecs_task_definition.db_init`
+   to be replaced. Apply, then run
+   [`run-db-init.sh`](dev-database-init.md#run) and require all three
+   containers to exit 0.
+2. **Then the API.** Set `api_image` to the same value. Plan: expect only
+   `aws_ecs_task_definition.api` to be replaced and `aws_ecs_service.api`
+   updated. Apply.
+3. **Verify.** Wait for the service to stabilise
+   (`aws ecs wait services-stable --cluster media-ops-platform-dev --services media-api`),
+   then check `GET <api_url>/healthz` and `/readyz`.
+
+Migrations must stay compatible with the previous API image: old and new
+tasks run side by side during the rollout. Superseded API task-definition
+revisions remain ACTIVE because `skip_destroy` is enabled, allowing the
+service to be rolled back to a previous revision. Clean up old revisions
+deliberately; Terraform destroy does not deregister them.
 
 **Container:**
 - Read-only root filesystem, all Linux capabilities dropped. It runs as the

@@ -22,6 +22,7 @@ override.tf.json
 !.env.example
 terraform.tfvars
 *.auto.tfvars
+!/infrastructure/terraform/environments/dev/release.auto.tfvars
 
 # macOS
 .DS_Store

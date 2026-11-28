@@ -26,18 +26,32 @@ variable "db_credentials_version" {
     error_message = "db_credentials_version must be a positive integer."
   }
 }
-# --- media-api-db-init (ecs.tf). Images are pinned by digest: immutable. ---
+# --- media-api images. Pinned by digest (immutable) and set ONLY in
+# release.auto.tfvars, the record of what is deployed. They are separate so a
+# release can migrate the database (db_init_image) before the API rolls onto
+# the same image (api_image). Release order: docs/deployment/dev-api.md ---
 
-variable "media_api_image" {
-  description = "media-api image for the migrate step, as <account>.dkr.ecr.<region>.amazonaws.com/<repository>@sha256:<digest>"
+variable "db_init_image" {
+  description = "media-api image for the DB-init migrate step (ecs.tf), as <account>.dkr.ecr.<region>.amazonaws.com/<repository>@sha256:<digest>"
   type        = string
-  default     = "099989192901.dkr.ecr.eu-central-1.amazonaws.com/media-api@sha256:b61a24c996555e5a0f752b21c4e058650a7a120198457fa651a552ddf5205086"
 
   validation {
-    condition     = can(regex("^[0-9]{12}\\.dkr\\.ecr\\.[a-z0-9-]+\\.amazonaws\\.com/[a-z0-9][a-z0-9._/-]*@sha256:[0-9a-f]{64}$", var.media_api_image))
-    error_message = "media_api_image must be a private ECR image pinned by digest (<account>.dkr.ecr.<region>.amazonaws.com/<repository>@sha256:<64 hex>)."
+    condition     = can(regex("^[0-9]{12}\\.dkr\\.ecr\\.[a-z0-9-]+\\.amazonaws\\.com/[a-z0-9][a-z0-9._/-]*@sha256:[0-9a-f]{64}$", var.db_init_image))
+    error_message = "db_init_image must be a private ECR image pinned by digest (<account>.dkr.ecr.<region>.amazonaws.com/<repository>@sha256:<64 hex>)."
   }
 }
+
+variable "api_image" {
+  description = "media-api image for the API service task (api.tf), as <account>.dkr.ecr.<region>.amazonaws.com/<repository>@sha256:<digest>"
+  type        = string
+
+  validation {
+    condition     = can(regex("^[0-9]{12}\\.dkr\\.ecr\\.[a-z0-9-]+\\.amazonaws\\.com/[a-z0-9][a-z0-9._/-]*@sha256:[0-9a-f]{64}$", var.api_image))
+    error_message = "api_image must be a private ECR image pinned by digest (<account>.dkr.ecr.<region>.amazonaws.com/<repository>@sha256:<64 hex>)."
+  }
+}
+
+# --- media-api-db-init (ecs.tf). ---
 
 variable "db_init_postgres_image" {
   description = "PostgreSQL client image (psql 18, linux/amd64) for the role steps, from ECR Public, pinned by digest"
@@ -74,7 +88,7 @@ variable "register_user_execution_boundary_arn" {
   }
 }
 
-# --- media-api on ECS (api.tf). The image is var.media_api_image (digest). ---
+# --- media-api on ECS (api.tf). The image is var.api_image (digest). ---
 
 variable "api_execution_boundary_arn" {
   description = "Customer-managed permissions boundary for the media-api ECS execution role. Administrator-managed outside Terraform; must exist before the role is created or updated."

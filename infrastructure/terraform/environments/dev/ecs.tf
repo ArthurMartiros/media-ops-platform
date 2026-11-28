@@ -21,16 +21,18 @@
 locals {
   db_init_name = "${var.project_name}-${var.environment}-db-init"
 
-  # 0: account, 1: region, 2: repository (validated in variables.tf).
-  media_api_image_parts = regex(
-    "^([0-9]{12})\\.dkr\\.ecr\\.([a-z0-9-]+)\\.amazonaws\\.com/([a-z0-9][a-z0-9._/-]*)@sha256:[0-9a-f]{64}$",
-    var.media_api_image
-  )
-  media_api_repository_arn = format(
+  # Digest-pinned private ECR image reference. Capture groups:
+  # 0: account, 1: region, 2: repository. Also used by api.tf; the variables
+  # (variables.tf) validate the same format.
+  ecr_image_pattern = "^([0-9]{12})\\.dkr\\.ecr\\.([a-z0-9-]+)\\.amazonaws\\.com/([a-z0-9][a-z0-9._/-]*)@sha256:[0-9a-f]{64}$"
+
+  # ECR repository of the migrate image, for the execution role's pull scope.
+  db_init_image_parts = regex(local.ecr_image_pattern, var.db_init_image)
+  db_init_repository_arn = format(
     "arn:aws:ecr:%s:%s:repository/%s",
-    local.media_api_image_parts[1],
-    local.media_api_image_parts[0],
-    local.media_api_image_parts[2]
+    local.db_init_image_parts[1],
+    local.db_init_image_parts[0],
+    local.db_init_image_parts[2]
   )
 
   # Secrets the execution role may read, and nothing else.
@@ -100,7 +102,7 @@ locals {
 
     merge(local.db_init_container_base, {
       name      = "migrate"
-      image     = var.media_api_image
+      image     = var.db_init_image
       essential = false
       # Image ENTRYPOINT is /usr/local/bin/media-api; runs as nonroot (65532).
       command   = ["migrate", "up"]
@@ -207,7 +209,7 @@ resource "aws_iam_role_policy" "db_init_execution" {
         Sid      = "EcrPullMediaApi"
         Effect   = "Allow"
         Action   = ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
-        Resource = local.media_api_repository_arn
+        Resource = local.db_init_repository_arn
       },
       {
         Sid      = "WriteDbInitLogs"

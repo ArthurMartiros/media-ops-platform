@@ -15,6 +15,16 @@
 locals {
   api_name = "${var.project_name}-${var.environment}-api"
 
+  # ECR repository of the API image, for the execution role's pull scope
+  # (pattern in ecs.tf: 0 account, 1 region, 2 repository).
+  api_image_parts = regex(local.ecr_image_pattern, var.api_image)
+  api_repository_arn = format(
+    "arn:aws:ecr:%s:%s:repository/%s",
+    local.api_image_parts[1],
+    local.api_image_parts[0],
+    local.api_image_parts[2]
+  )
+
   # Upload prefix shared by the task role policy and S3_UPLOAD_PREFIX.
   api_upload_prefix = "uploads"
 
@@ -62,7 +72,7 @@ locals {
 
   api_container = {
     name      = "media-api"
-    image     = var.media_api_image
+    image     = var.api_image
     essential = true
 
     # Image ENTRYPOINT is /usr/local/bin/media-api (serves by default) and it
@@ -142,7 +152,7 @@ resource "aws_iam_role_policy" "api_execution" {
         Sid      = "EcrPullMediaApi"
         Effect   = "Allow"
         Action   = ["ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
-        Resource = local.media_api_repository_arn
+        Resource = local.api_repository_arn
       },
       {
         Sid      = "WriteApiLogs"
@@ -201,6 +211,14 @@ resource "aws_ecs_task_definition" "api" {
   memory                   = "512"
   execution_role_arn       = aws_iam_role.api_execution.arn
   task_role_arn            = module.api_task_role.role_arn
+
+  # Keep superseded revisions ACTIVE when a release replaces this resource
+  # (Terraform only drops them from state). ECS can't move a service onto an
+  # INACTIVE revision, so deregistering would block rollbacks to the previous
+  # image. Old revisions accumulate and survive `terraform destroy`; clean
+  # them up deliberately. Not set on media-api-db-init: old migration
+  # revisions should not stay runnable.
+  skip_destroy = true
 
   runtime_platform {
     operating_system_family = "LINUX"
