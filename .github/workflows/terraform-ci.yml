@@ -16,14 +16,18 @@ on:
 
   workflow_dispatch:
 
+# Default for every job: read the repository only. Only the plan job, which
+# authenticates to AWS, adds id-token: write.
 permissions:
   contents: read
-  id-token: write
 
 jobs:
   validate:
     name: Terraform Validation
     runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
 
     defaults:
       run:
@@ -38,6 +42,8 @@ jobs:
         with:
           terraform_version: "1.17.2"
 
+      # Debug helpers for OIDC. They need id-token: write, which this job no
+      # longer has; enable them only in the plan job.
       # - name: Inspect GitHub OIDC claims
       #   shell: bash
       #   run: |
@@ -72,8 +78,8 @@ jobs:
       - name: Terraform Validate
         run: terraform validate -no-color
 
-  # Offline module checks (mocked AWS provider, no credentials). Covers
-  # modules that dev does not instantiate yet, such as the runtime role.
+  # Offline module checks (mocked AWS provider, no credentials): each
+  # module's own tests, independent of the dev environment.
   module-tests:
     name: Terraform Module Tests (${{ matrix.module }})
     runs-on: ubuntu-latest
@@ -87,6 +93,7 @@ jobs:
         module:
           - iam
           - cloudfront
+          - rds-postgres
           - s3
           - security-groups
 
@@ -112,12 +119,43 @@ jobs:
       - name: Terraform Test
         run: terraform test -no-color
 
+  # Offline dev environment tests (environments/dev/tests/*.tftest.hcl):
+  # mocked AWS and random providers, no backend, no AWS credentials.
+  dev-tests:
+    name: Terraform Dev Environment Tests
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+
+    defaults:
+      run:
+        working-directory: infrastructure/terraform/environments/dev
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.17.2"
+
+      - name: Terraform Init (without backend)
+        run: terraform init -backend=false -input=false
+
+      - name: Terraform Test
+        run: terraform test -no-color
+
+  # Real AWS-backed plan: pushes to main and manual runs only, never pull
+  # requests. Uses the state lock as usual.
   plan:
     name: Terraform Plan
     runs-on: ubuntu-latest
     needs:
       - validate
       - module-tests
+      - dev-tests
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
 
     permissions:
