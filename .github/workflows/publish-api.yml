@@ -29,6 +29,11 @@ jobs:
     # The IAM trust policy permits only the infrastructure main branch.
     if: github.ref == 'refs/heads/main'
 
+    # Immutable reference to the verified image, for downstream jobs.
+    outputs:
+      image_digest: ${{ steps.published.outputs.image_digest }}
+      image_uri: ${{ steps.published.outputs.image_uri }}
+
     env:
       AWS_REGION: eu-central-1
       AWS_ACCOUNT_ID: "099989192901"
@@ -153,10 +158,21 @@ jobs:
             .
 
       - name: Verify published image
+        id: published
         run: |
-          aws ecr describe-images \
+          IMAGE_DIGEST="$(aws ecr describe-images \
             --repository-name "$ECR_REPOSITORY" \
             --image-ids "imageTag=${{ steps.backend.outputs.sha }}" \
             --region "$AWS_REGION" \
-            --query 'imageDetails[0].[imageTags[0],imageDigest,imageSizeInBytes]' \
-            --output table
+            --query 'imageDetails[0].imageDigest' \
+            --output text)"
+
+          if [[ ! "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::ECR returned no valid digest for tag ${{ steps.backend.outputs.sha }}: '$IMAGE_DIGEST'"
+            exit 1
+          fi
+
+          IMAGE_URI="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/${ECR_REPOSITORY}@${IMAGE_DIGEST}"
+          echo "image_digest=$IMAGE_DIGEST" >> "$GITHUB_OUTPUT"
+          echo "image_uri=$IMAGE_URI" >> "$GITHUB_OUTPUT"
+          echo "Published image: $IMAGE_URI (tag ${{ steps.backend.outputs.sha }})"
