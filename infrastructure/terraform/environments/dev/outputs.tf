@@ -125,3 +125,78 @@ output "db_init_network_configuration" {
     module.security_groups.private_app_sg_id
   )
 }
+
+# --- media-api-register-user (register-user.tf). Network: db_init_network_configuration. ---
+
+output "register_user_task_definition_arn" {
+  description = "media-api-register-user task definition (revision-qualified)"
+  value       = aws_ecs_task_definition.register_user.arn
+}
+
+# --- media-api on ECS (api.tf) ---
+
+output "api_task_definition_arn" {
+  description = "media-api task definition (revision-qualified)"
+  value       = aws_ecs_task_definition.api.arn
+}
+
+output "api_log_group_name" {
+  value = aws_cloudwatch_log_group.api.name
+}
+
+output "api_execution_role_arn" {
+  value = aws_iam_role.api_execution.arn
+}
+
+output "api_task_role_arn" {
+  value = module.api_task_role.role_arn
+}
+
+# --- media-api ALB and ECS service (api-service.tf) ---
+
+output "api_alb_dns_name" {
+  description = "Public DNS name of the media-api ALB"
+  value       = aws_lb.api.dns_name
+}
+
+output "api_url" {
+  description = "media-api base URL (HTTP only in dev)"
+  value       = "http://${aws_lb.api.dns_name}"
+}
+
+output "api_alb_arn" {
+  value = aws_lb.api.arn
+}
+
+output "api_target_group_arn" {
+  value = aws_lb_target_group.api.arn
+}
+
+output "api_ecs_service_name" {
+  value = aws_ecs_service.api.name
+}
+
+# --- Cognito (cognito.tf). No client secret is output (public client). ---
+
+output "cognito_user_pool_id" {
+  value = aws_cognito_user_pool.this.id
+}
+
+output "cognito_user_pool_arn" {
+  value = aws_cognito_user_pool.this.arn
+}
+
+output "cognito_app_client_id" {
+  description = "media-api JWT_AUDIENCE (with JWT_AUDIENCE_CLAIM=client_id)"
+  value       = aws_cognito_user_pool_client.api.id
+}
+
+output "cognito_issuer" {
+  description = "media-api JWT_ISSUER"
+  value       = local.cognito_issuer
+}
+
+output "cognito_jwks_url" {
+  description = "media-api JWT_JWKS_URL"
+  value       = "${local.cognito_issuer}/.well-known/jwks.json"
+}

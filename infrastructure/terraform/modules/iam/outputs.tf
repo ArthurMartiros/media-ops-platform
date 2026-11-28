@@ -12,3 +12,13 @@ output "upload_objects_arn" {
   description = "Object ARN pattern the role may PutObject/GetObject"
   value       = local.upload_objects_arn
 }
+
+output "permissions_boundary_arn" {
+  description = "Permissions boundary set on the role (null when none)"
+  value       = aws_iam_role.this.permissions_boundary
+}
+
+output "assume_role_policy" {
+  description = "The role's trust policy, as applied"
+  value       = aws_iam_role.this.assume_role_policy
+}

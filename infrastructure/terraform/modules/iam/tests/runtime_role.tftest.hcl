@@ -131,3 +131,21 @@ run "rejects_invalid_trust_json" {
 
   expect_failures = [var.trust_policy_json]
 }
+
+run "permissions_boundary_passthrough" {
+  command = plan
+
+  variables {
+    permissions_boundary_arn = "arn:aws:iam::111111111111:policy/TestBoundary"
+  }
+
+  assert {
+    condition     = aws_iam_role.this.permissions_boundary == "arn:aws:iam::111111111111:policy/TestBoundary" && output.permissions_boundary_arn == "arn:aws:iam::111111111111:policy/TestBoundary"
+    error_message = "permissions_boundary_arn must be set on the role and exposed as an output"
+  }
+
+  assert {
+    condition     = output.assume_role_policy == var.trust_policy_json
+    error_message = "assume_role_policy output must be the applied trust policy"
+  }
+}

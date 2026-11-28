@@ -60,3 +60,40 @@ variable "db_init_execution_boundary_arn" {
     error_message = "db_init_execution_boundary_arn must be an IAM managed policy ARN (arn:aws:iam::<account>:policy/[<path>/]<name>)."
   }
 }
+
+# --- media-api-register-user (register-user.tf) ---
+
+variable "register_user_execution_boundary_arn" {
+  description = "Customer-managed permissions boundary for the media-api-register-user execution role. Administrator-managed outside Terraform; must exist before the role is created or updated."
+  type        = string
+  default     = "arn:aws:iam::099989192901:policy/MediaOpsDevRegisterUserExecutionBoundary"
+
+  validation {
+    condition     = can(regex("^arn:aws:iam::[0-9]{12}:policy/([A-Za-z0-9+=,.@_-]+/)*[A-Za-z0-9+=,.@_-]+$", var.register_user_execution_boundary_arn))
+    error_message = "register_user_execution_boundary_arn must be an IAM managed policy ARN (arn:aws:iam::<account>:policy/[<path>/]<name>)."
+  }
+}
+
+# --- media-api on ECS (api.tf). The image is var.media_api_image (digest). ---
+
+variable "api_execution_boundary_arn" {
+  description = "Customer-managed permissions boundary for the media-api ECS execution role. Administrator-managed outside Terraform; must exist before the role is created or updated."
+  type        = string
+  default     = "arn:aws:iam::099989192901:policy/MediaOpsDevApiExecutionBoundary"
+
+  validation {
+    condition     = can(regex("^arn:aws:iam::[0-9]{12}:policy/([A-Za-z0-9+=,.@_-]+/)*[A-Za-z0-9+=,.@_-]+$", var.api_execution_boundary_arn))
+    error_message = "api_execution_boundary_arn must be an IAM managed policy ARN (arn:aws:iam::<account>:policy/[<path>/]<name>)."
+  }
+}
+
+variable "api_task_boundary_arn" {
+  description = "Customer-managed permissions boundary for the media-api ECS task role. Administrator-managed outside Terraform; must exist before the role is created or updated."
+  type        = string
+  default     = "arn:aws:iam::099989192901:policy/MediaOpsDevApiTaskBoundary"
+
+  validation {
+    condition     = can(regex("^arn:aws:iam::[0-9]{12}:policy/([A-Za-z0-9+=,.@_-]+/)*[A-Za-z0-9+=,.@_-]+$", var.api_task_boundary_arn))
+    error_message = "api_task_boundary_arn must be an IAM managed policy ARN (arn:aws:iam::<account>:policy/[<path>/]<name>)."
+  }
+}

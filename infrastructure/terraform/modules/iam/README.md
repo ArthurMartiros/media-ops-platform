@@ -62,9 +62,11 @@ trust_policy_json = jsonencode({
 | `max_session_duration` | `3600` | 3600–43200 seconds |
 | `tags` | `{}` | |
 
-Outputs: `role_arn`, `role_name`, `upload_objects_arn`.
+Outputs: `role_arn`, `role_name`, `upload_objects_arn`, `permissions_boundary_arn`, `assume_role_policy`.
 
-## Usage (not instantiated in any environment yet)
+## Usage
+
+Used by `environments/dev/api.tf` (`module.api_task_role`, the media-api ECS task role).
 
 ```hcl
 module "media_api_runtime_role" {

@@ -35,7 +35,7 @@ this bucket, because it would replace this one. It has two statements:
 | Role | Module | Status | S3 access |
 |---|---|---|---|
 | `GitHubActions-ECR-media-api` | `github-ecr-publisher` | Deployed | None (ECR push for `media-api` only) |
-| media-api runtime | `iam` | Module only, not instantiated | `PutObject` and `GetObject` on `uploads/*` |
+| `media-ops-platform-dev-api-task` (media-api ECS task role) | `iam`, as `module.api_task_role` in `environments/dev/api.tf` | Defined; not applied yet | `PutObject` and `GetObject` on `uploads/*` |
 | Processing (future) | — | Not designed | Will need `s3:GetObjectVersion` on `uploads/*` and write access to `media/*` |
 
 ## Browser upload CORS
@@ -117,8 +117,6 @@ lifecycle. Removing them needs an app- or processing-driven design.
 
 ## Not implemented yet
 
-- Runtime role instantiation and its trust policy. This depends on the compute
-  platform (ECS, EKS Pod Identity or IRSA).
 - Noncurrent source-version retention (`uploads_noncurrent_version_expiration_days`),
   pending the processing delay.
 - Cleanup of orphaned current sources under `uploads/`.

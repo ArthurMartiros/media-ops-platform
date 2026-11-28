@@ -59,7 +59,15 @@ locals {
   # Shared hardening for all three containers.
   db_init_container_base = {
     readonlyRootFilesystem = true
-    linuxParameters        = { capabilities = { drop = ["ALL"] } }
+    linuxParameters        = { capabilities = { add = [], drop = ["ALL"] } }
+
+    # Empty defaults that ECS stores and returns for every container. Declared
+    # explicitly so the plan matches the registered revision; without them the
+    # provider sees a container_definitions diff and replaces the task.
+    mountPoints    = []
+    portMappings   = []
+    systemControls = []
+    volumesFrom    = []
   }
 
   # psql reads the SQL from an environment variable via stdin, so neither the
