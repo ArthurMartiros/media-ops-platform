@@ -2,6 +2,13 @@ name: Publish Media API to ECR
 
 on:
   workflow_dispatch:
+    inputs:
+      backend_sha:
+        description: "Full 40-character media-api commit SHA to build"
+        required: true
+        type: string
+  # Sent by media-api main.yml after its checks pass, with
+  # client_payload.sha = the tested commit.
   repository_dispatch:
     types:
       - backend-updated
@@ -28,24 +35,65 @@ jobs:
       ECR_REPOSITORY: media-api
 
     steps:
-      - name: Checkout backend repository
-        uses: actions/checkout@v4
+      # Exactly one commit is built: the one named by the dispatch payload or
+      # the manual input. There is no fallback to a branch.
+      - name: Validate requested backend commit
+        id: requested
+        env:
+          # Passed through the environment, never interpolated into the
+          # script, so a crafted value cannot inject shell code.
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_SHA: ${{ github.event.client_payload.sha }}
+          INPUT_SHA: ${{ inputs.backend_sha }}
+        run: |
+          case "$EVENT_NAME" in
+            repository_dispatch) SOURCE="client_payload.sha"; REQUESTED="$DISPATCH_SHA" ;;
+            workflow_dispatch)   SOURCE="input backend_sha";  REQUESTED="$INPUT_SHA" ;;
+            *) echo "::error::Unsupported event: $EVENT_NAME"; exit 1 ;;
+          esac
+
+          if [[ -z "$REQUESTED" ]]; then
+            echo "::error::No backend commit SHA provided ($SOURCE is missing or empty); refusing to build."
+            exit 1
+          fi
+          if [[ ! "$REQUESTED" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            echo "::error::$SOURCE must be exactly 40 hexadecimal characters; refusing to build."
+            exit 1
+          fi
+
+          SHA="$(printf '%s' "$REQUESTED" | tr 'A-F' 'a-f')"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "Requested backend commit ($SOURCE): $SHA"
+
+      - name: Checkout backend repository at the requested commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: ArthurMartiros/media-api
-          ref: main
+          ref: ${{ steps.requested.outputs.sha }}
           path: backend
           token: ${{ secrets.BACKEND_REPO_READ_TOKEN || github.token }}
+          # The build needs no Git credentials; do not leave the token in
+          # backend/.git/config for later steps.
+          persist-credentials: false
 
-      - name: Resolve backend commit
+      - name: Verify checked-out commit
         id: backend
         working-directory: backend
+        env:
+          REQUESTED_SHA: ${{ steps.requested.outputs.sha }}
         run: |
-          SHA="$(git rev-parse --short=12 HEAD)"
-          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
-          echo "Backend commit: $SHA"
+          HEAD_SHA="$(git rev-parse HEAD)"
+          if [[ "$HEAD_SHA" != "$REQUESTED_SHA" ]]; then
+            echo "::error::Checked-out HEAD $HEAD_SHA does not match requested commit $REQUESTED_SHA."
+            exit 1
+          fi
+
+          # Image tag and VERSION: the full verified 40-character commit SHA.
+          echo "sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+          echo "Backend commit: $HEAD_SHA (image tag $HEAD_SHA)"
 
       - name: Configure AWS credentials using OIDC
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
           role-to-assume: ${{ vars.ECR_PUBLISH_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -65,10 +113,10 @@ jobs:
             --region "$AWS_REGION"
 
       - name: Login to Amazon ECR
-        uses: aws-actions/amazon-ecr-login@v2
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - name: Check whether image already exists
         id: image
