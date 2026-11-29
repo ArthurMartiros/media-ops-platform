@@ -316,7 +316,15 @@ jobs:
                           elif new_image != old_image:
                               errors.append(f"{address}: container {name}: image must not change")
                   for key in ("family", "execution_role_arn", "task_role_arn", "cpu", "memory", "network_mode"):
-                      if before.get(key) != after.get(key):
+                      # State stores an unset attribute as "", the plan as null
+                      # (e.g. DB-init has no task role): treat both as unset.
+                      before_value = before.get(key)
+                      after_value = after.get(key)
+                      if before_value == "":
+                          before_value = None
+                      if after_value == "":
+                          after_value = None
+                      if before_value != after_value:
                           errors.append(f"{address}: {key} must not change")
                   if phase == "api" and not (before.get("skip_destroy") is True and after.get("skip_destroy") is True):
                       errors.append(f"{address}: skip_destroy must be true before and after (keeps the previous revision ACTIVE)")
