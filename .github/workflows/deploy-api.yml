@@ -1,0 +1,480 @@
+name: Deploy media-api to ECS (dev)
+
+# Deploys the images recorded in environments/dev/release.auto.tfvars, the
+# single source of truth for what runs in dev:
+#
+#   1. DB-init phase: replace only the media-api-db-init task definition
+#      (db_init_image), keeping the currently deployed API image.
+#   2. Run infrastructure/scripts/run-db-init.sh; all three containers must
+#      exit 0 (create-roles, migrate, grant-privileges).
+#   3. API phase: replace the media-api task definition (api_image) and roll
+#      the media-api service.
+#   4. Verify service stability, the primary deployment and /healthz, /readyz.
+#
+# Every plan is checked against strict resource/action guards before apply.
+# There is no automatic rollback: media-api refuses to start against a
+# database migrated by a newer release, so failed migrating releases are
+# fixed forward. An API-only change to an image other than db_init_image
+# (a rollback) requires a manual run with api_rollback=true.
+# Runbook: docs/deployment/dev-api.md#releasing-a-new-image
+
+on:
+  # Manual only: start it after the release.auto.tfvars change is on main.
+  workflow_dispatch:
+    inputs:
+      api_rollback:
+        description: "Allow api_image to differ from db_init_image (API-only rollback; only safe if no migrations were added since)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  # Offline checks (mocked providers, no backend, no AWS credentials).
+  checks:
+    name: Terraform checks (offline)
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+
+    defaults:
+      run:
+        working-directory: infrastructure/terraform/environments/dev
+
+    steps:
+      # Fails before the approval gate, AWS authentication or any deployment.
+      - name: Require main branch
+        working-directory: .
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [[ "$REF" != "refs/heads/main" ]]; then
+            echo "::error::Deployments run only from refs/heads/main (this run is on ${REF}). Start the workflow from main."
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: "1.17.2"
+          terraform_wrapper: false
+
+      - name: Terraform Format Check
+        run: terraform fmt -check -recursive ../../
+
+      - name: Terraform Init (without backend)
+        run: terraform init -backend=false -input=false
+
+      - name: Terraform Validate
+        run: terraform validate -no-color
+
+      - name: Terraform Test
+        run: terraform test -no-color
+
+  deploy:
+    name: Deploy (DB init, then API)
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    # Manual approval gate (required reviewers, main only).
+    environment: dev-deploy
+
+    # Shared with the Terraform CI plan job: one state operation at a time.
+    concurrency:
+      group: terraform-dev-state
+      cancel-in-progress: false
+
+    permissions:
+      contents: read
+      id-token: write # GitHub OIDC -> AWS STS; no long-lived AWS keys
+
+    defaults:
+      run:
+        working-directory: infrastructure/terraform/environments/dev
+
+    env:
+      TF_IN_AUTOMATION: "1"
+      TF_INPUT: "0"
+      RELEASE_FILE: release.auto.tfvars
+      # Same format as the db_init_image/api_image variable validation.
+      IMAGE_RE: '^[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com/[a-z0-9][a-z0-9._/-]*@sha256:[0-9a-f]{64}$'
+
+    steps:
+      # Repeated here so the deploy job never authenticates off main, even if
+      # the job graph changes.
+      - name: Require main branch
+        working-directory: .
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [[ "$REF" != "refs/heads/main" ]]; then
+            echo "::error::Deployments run only from refs/heads/main (this run is on ${REF})."
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: "1.17.2"
+          terraform_wrapper: false
+
+      - name: Check deployment configuration
+        env:
+          DEPLOY_ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          DEPLOY_REGION: ${{ vars.AWS_REGION }}
+        run: |
+          [[ -n "$DEPLOY_ROLE_ARN" ]] || { echo "::error::Environment variable AWS_DEPLOY_ROLE_ARN is not set for dev-deploy"; exit 1; }
+          [[ "$DEPLOY_REGION" == "eu-central-1" ]] || { echo "::error::AWS_REGION must be eu-central-1 (got '${DEPLOY_REGION}')"; exit 1; }
+
+      - name: Configure AWS credentials using OIDC
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: deploy-api-${{ github.run_id }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Verify AWS identity
+        run: |
+          ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
+          [[ "$ACCOUNT_ID" == "099989192901" ]] || { echo "::error::Unexpected AWS account: $ACCOUNT_ID"; exit 1; }
+
+      # Normal remote backend; state locking stays enabled for every command.
+      - name: Terraform Init
+        run: terraform init -input=false
+
+      - name: Write plan guard
+        run: |
+          cat > "$RUNNER_TEMP/plan_guard.py" <<'PY'
+          """Fail unless a saved Terraform plan changes exactly what one phase allows.
+
+          Usage: plan_guard.py <plan.json> <db-init|api>
+          Env:   DESIRED_DB_INIT_IMAGE, DESIRED_API_IMAGE, PLAN_API_IMAGE
+          Writes changes=true|false to $GITHUB_OUTPUT. Prints addresses and
+          actions only, never attribute values.
+          """
+          import json, os, sys
+
+          plan_path, phase = sys.argv[1], sys.argv[2]
+          plan = json.load(open(plan_path))
+          PHASES = {
+              "db-init": {
+                  "resource": "aws_ecs_task_definition.db_init",
+                  "container": "migrate",
+                  "image": os.environ["DESIRED_DB_INIT_IMAGE"],
+                  "outputs": {"db_init_task_definition_arn", "db_init_image"},
+                  "service": None,
+              },
+              "api": {
+                  "resource": "aws_ecs_task_definition.api",
+                  "container": "media-api",
+                  "image": os.environ["DESIRED_API_IMAGE"],
+                  "outputs": {"api_task_definition_arn", "api_image"},
+                  "service": "aws_ecs_service.api",
+              },
+          }
+          cfg = PHASES[phase]
+          errors = []
+
+          # The plan must use the intended image variables.
+          variables = {k: v.get("value") for k, v in plan.get("variables", {}).items()}
+          if variables.get("db_init_image") != os.environ["DESIRED_DB_INIT_IMAGE"]:
+              errors.append("plan variable db_init_image differs from release.auto.tfvars")
+          if variables.get("api_image") != os.environ["PLAN_API_IMAGE"]:
+              errors.append("plan variable api_image differs from the value this phase must use")
+
+          def any_unknown(value):
+              if value is True:
+                  return True
+              if isinstance(value, dict):
+                  return any(any_unknown(v) for v in value.values())
+              if isinstance(value, list):
+                  return any(any_unknown(v) for v in value)
+              return False
+
+          def containers(defs_json):
+              """name -> (image, comparable definition without the image)."""
+              result = {}
+              for c in json.loads(defs_json):
+                  c = dict(c)
+                  image = c.pop("image", None)
+                  for key in ("environment", "secrets"):
+                      if isinstance(c.get(key), list):
+                          c[key] = sorted(c[key], key=lambda e: e.get("name", ""))
+                  # ECS fills in empty defaults; ignore them on both sides.
+                  c = {k: v for k, v in c.items() if v not in ([], {}, None, 0)}
+                  result[c["name"]] = (image, c)
+              return result
+
+          changed = []
+          for rc in plan.get("resource_changes", []):
+              actions = rc["change"]["actions"]
+              address = rc["address"]
+              if actions == ["no-op"]:
+                  continue
+              changed.append(address)
+              change = rc["change"]
+
+              if address == cfg["resource"]:
+                  if actions != ["delete", "create"]:
+                      errors.append(f"{address}: actions {actions}, expected ['delete', 'create'] (replace)")
+                  if rc.get("action_reason") != "replace_because_cannot_update":
+                      errors.append(f"{address}: action_reason {rc.get('action_reason')!r}")
+                  if change.get("replace_paths") != [["container_definitions"]]:
+                      errors.append(f"{address}: replace_paths {change.get('replace_paths')!r}, expected only container_definitions")
+                  before, after = change.get("before") or {}, change.get("after") or {}
+                  if any_unknown((change.get("after_unknown") or {}).get("container_definitions")):
+                      errors.append(f"{address}: container_definitions unknown at plan time")
+                  else:
+                      old, new = containers(before["container_definitions"]), containers(after["container_definitions"])
+                      if set(old) != set(new):
+                          errors.append(f"{address}: container set changed {sorted(old)} -> {sorted(new)}")
+                      for name in sorted(set(old) & set(new)):
+                          (old_image, old_def), (new_image, new_def) = old[name], new[name]
+                          if old_def != new_def:
+                              errors.append(f"{address}: container {name}: settings other than the image changed")
+                          if name == cfg["container"]:
+                              if new_image != cfg["image"]:
+                                  errors.append(f"{address}: container {name} would not run the release image")
+                          elif new_image != old_image:
+                              errors.append(f"{address}: container {name}: image must not change")
+                  for key in ("family", "execution_role_arn", "task_role_arn", "cpu", "memory", "network_mode"):
+                      if before.get(key) != after.get(key):
+                          errors.append(f"{address}: {key} must not change")
+                  if phase == "api" and not (before.get("skip_destroy") is True and after.get("skip_destroy") is True):
+                      errors.append(f"{address}: skip_destroy must be true before and after (keeps the previous revision ACTIVE)")
+                  if phase == "db-init" and after.get("skip_destroy") is True:
+                      errors.append(f"{address}: skip_destroy must stay unset on DB-init")
+
+              elif cfg["service"] and address == cfg["service"]:
+                  if actions != ["update"]:
+                      errors.append(f"{address}: actions {actions}, expected ['update']")
+                  before, after = change.get("before") or {}, change.get("after") or {}
+                  unknown = change.get("after_unknown") or {}
+                  differing = {k for k in set(before) | set(after) if before.get(k) != after.get(k)}
+                  differing |= {k for k, v in unknown.items() if any_unknown(v)}
+                  extra = sorted(differing - {"task_definition"})
+                  if extra:
+                      errors.append(f"{address}: attributes other than task_definition would change: {extra}")
+
+              else:
+                  errors.append(f"{address}: unexpected change {actions} in the {phase} phase")
+
+          for name, oc in plan.get("output_changes", {}).items():
+              if oc["actions"] != ["no-op"] and name not in cfg["outputs"]:
+                  errors.append(f"output {name}: unexpected change {oc['actions']}")
+          outputs_changed = any(oc["actions"] != ["no-op"] for oc in plan.get("output_changes", {}).values())
+          if not changed and outputs_changed:
+              errors.append("outputs change without the expected resource change")
+          if cfg["service"] and (cfg["resource"] in changed) != (cfg["service"] in changed):
+              errors.append("the API task definition and the service must change together")
+
+          print(f"phase {phase}: resource changes: {changed or 'none'}")
+          if errors:
+              for e in errors:
+                  print(f"::error::{e}")
+              sys.exit(1)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write(f"changes={'true' if changed else 'false'}\n")
+          print(f"phase {phase}: plan accepted")
+          PY
+
+      # Desired images (release.auto.tfvars) vs deployed images (state outputs).
+      - name: Resolve release and enforce release rules
+        id: release
+        env:
+          API_ROLLBACK: ${{ inputs.api_rollback || false }}
+        run: |
+          read_release() { # exactly one `name = "value"` line, digest-pinned (errors on stderr: runs in $(...))
+            local name="$1" lines
+            lines="$(grep -E "^${name}[[:space:]]*=" "$RELEASE_FILE" || true)"
+            [[ "$(printf '%s\n' "$lines" | grep -c .)" == "1" ]] || { echo "::error::$RELEASE_FILE must set $name exactly once" >&2; exit 1; }
+            local value
+            value="$(printf '%s\n' "$lines" | sed -E 's/^[^=]+=[[:space:]]*"([^"]*)"[[:space:]]*$/\1/')"
+            [[ "$value" =~ $IMAGE_RE ]] || { echo "::error::$name in $RELEASE_FILE is not a digest-pinned private ECR image" >&2; exit 1; }
+            printf '%s' "$value"
+          }
+          deployed() { # last-applied value from state
+            local value
+            value="$(terraform output -raw "$1" 2>/dev/null)" || { echo "::error::Terraform output $1 is missing; apply the baseline first" >&2; exit 1; }
+            printf '%s' "$value"
+          }
+
+          DESIRED_DB="$(read_release db_init_image)"
+          DESIRED_API="$(read_release api_image)"
+          DEPLOYED_DB="$(deployed db_init_image)"
+          DEPLOYED_API="$(deployed api_image)"
+          API_TD="$(deployed api_task_definition_arn)"
+          [[ "$DEPLOYED_DB" =~ $IMAGE_RE && "$DEPLOYED_API" =~ $IMAGE_RE ]] || { echo "::error::Deployed image outputs are not digest-pinned images"; exit 1; }
+
+          # State must match what ECS actually has registered.
+          REGISTERED_API="$(aws ecs describe-task-definition --task-definition "$API_TD" \
+            --query "taskDefinition.containerDefinitions[?name=='media-api'].image | [0]" --output text)"
+          if [[ "$REGISTERED_API" != "$DEPLOYED_API" ]]; then
+            echo "::error::Registered API task definition image differs from the api_image output (drift); stopping."
+            exit 1
+          fi
+
+          if [[ "$DESIRED_DB" != "$DEPLOYED_DB" && "$DESIRED_API" != "$DESIRED_DB" ]]; then
+            echo "::error::A release that changes db_init_image must set api_image to the same image."
+            exit 1
+          fi
+          if [[ "$DESIRED_API" != "$DESIRED_DB" ]]; then
+            if [[ "$API_ROLLBACK" != "true" ]]; then
+              echo "::error::api_image differs from db_init_image. Only a manual run with api_rollback=true may deploy that (API-only rollback)."
+              exit 1
+            fi
+            echo "::warning::API-only rollback requested. It only works if no migrations were added since $DESIRED_API was built; otherwise media-api refuses to start."
+          elif [[ "$API_ROLLBACK" == "true" ]]; then
+            echo "::error::api_rollback=true is only for api_image different from db_init_image."
+            exit 1
+          fi
+
+          {
+            echo "desired_db_init_image=$DESIRED_DB"
+            echo "desired_api_image=$DESIRED_API"
+            echo "deployed_db_init_image=$DEPLOYED_DB"
+            echo "deployed_api_image=$DEPLOYED_API"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Release"
+            echo "| | db_init_image | api_image |"
+            echo "|---|---|---|"
+            echo "| deployed | \`$DEPLOYED_DB\` | \`$DEPLOYED_API\` |"
+            echo "| release | \`$DESIRED_DB\` | \`$DESIRED_API\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # --- Phase 1: DB-init task definition only ------------------------------
+
+      - name: "Phase 1: plan (DB-init only, API image pinned to deployed)"
+        env:
+          DEPLOYED_API: ${{ steps.release.outputs.deployed_api_image }}
+        run: |
+          terraform plan -input=false -no-color -lock-timeout=10m \
+            -var "api_image=${DEPLOYED_API}" -out="$RUNNER_TEMP/phase1.tfplan"
+          terraform show -json "$RUNNER_TEMP/phase1.tfplan" > "$RUNNER_TEMP/phase1.json"
+
+      - name: "Phase 1: guard plan"
+        id: phase1
+        env:
+          DESIRED_DB_INIT_IMAGE: ${{ steps.release.outputs.desired_db_init_image }}
+          DESIRED_API_IMAGE: ${{ steps.release.outputs.desired_api_image }}
+          PLAN_API_IMAGE: ${{ steps.release.outputs.deployed_api_image }}
+        run: python3 -I "$RUNNER_TEMP/plan_guard.py" "$RUNNER_TEMP/phase1.json" db-init
+
+      - name: "Phase 1: apply"
+        if: steps.phase1.outputs.changes == 'true'
+        run: terraform apply -input=false -no-color -lock-timeout=10m "$RUNNER_TEMP/phase1.tfplan"
+
+      # Idempotent; runs on every deployment so a retried release always
+      # migrates and re-applies roles and grants before the API moves.
+      - name: Run DB init (all three containers must exit 0)
+        run: ../../../scripts/run-db-init.sh
+
+      # --- Phase 2: API task definition and service ---------------------------
+
+      - name: "Phase 2: plan (API)"
+        run: |
+          terraform plan -input=false -no-color -lock-timeout=10m -out="$RUNNER_TEMP/phase2.tfplan"
+          terraform show -json "$RUNNER_TEMP/phase2.tfplan" > "$RUNNER_TEMP/phase2.json"
+
+      - name: "Phase 2: guard plan"
+        id: phase2
+        env:
+          DESIRED_DB_INIT_IMAGE: ${{ steps.release.outputs.desired_db_init_image }}
+          DESIRED_API_IMAGE: ${{ steps.release.outputs.desired_api_image }}
+          PLAN_API_IMAGE: ${{ steps.release.outputs.desired_api_image }}
+        run: python3 -I "$RUNNER_TEMP/plan_guard.py" "$RUNNER_TEMP/phase2.json" api
+
+      - name: "Phase 2: apply"
+        if: steps.phase2.outputs.changes == 'true'
+        run: terraform apply -input=false -no-color -lock-timeout=10m "$RUNNER_TEMP/phase2.tfplan"
+
+      # --- Verification --------------------------------------------------------
+
+      - name: Verify ECS rollout
+        env:
+          DESIRED_API: ${{ steps.release.outputs.desired_api_image }}
+        run: |
+          CLUSTER="$(terraform output -raw ecs_cluster_name)"
+          SERVICE="$(terraform output -raw api_ecs_service_name)"
+          EXPECTED_TD="$(terraform output -raw api_task_definition_arn)"
+          [[ "$(terraform output -raw api_image)" == "$DESIRED_API" ]] || { echo "::error::api_image output does not match the release"; exit 1; }
+
+          if ! aws ecs wait services-stable --cluster "$CLUSTER" --services "$SERVICE"; then
+            echo "::error::Service $SERVICE did not become stable. Check its events; do not re-run until the cause is understood."
+            exit 1
+          fi
+
+          aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" --output json > "$RUNNER_TEMP/service.json"
+          EXPECTED_TD="$EXPECTED_TD" python3 -I - "$RUNNER_TEMP/service.json" <<'PY'
+          import json, os, sys
+          data = json.load(open(sys.argv[1]))
+          services = data.get("services") or []
+          if data.get("failures") or len(services) != 1:
+              print("::error::describe-services did not return exactly one service"); sys.exit(1)
+          svc = services[0]
+          primary = [d for d in svc.get("deployments", []) if d.get("status") == "PRIMARY"]
+          errors = []
+          if len(primary) != 1:
+              errors.append(f"expected one PRIMARY deployment, found {len(primary)}")
+          else:
+              p = primary[0]
+              if p.get("taskDefinition") != os.environ["EXPECTED_TD"]:
+                  errors.append("PRIMARY deployment does not run the released task definition (rolled back or superseded)")
+              if p.get("rolloutState") != "COMPLETED":
+                  errors.append(f"PRIMARY deployment rolloutState is {p.get('rolloutState')!r}, expected 'COMPLETED'")
+          if len(svc.get("deployments", [])) != 1:
+              errors.append("other deployments are still active")
+          if svc.get("taskDefinition") != os.environ["EXPECTED_TD"]:
+              errors.append("service task definition differs from the released revision")
+          if svc.get("runningCount") != svc.get("desiredCount"):
+              errors.append(f"runningCount {svc.get('runningCount')} != desiredCount {svc.get('desiredCount')}")
+          print(f"service {svc.get('serviceName')}: taskDefinition {svc.get('taskDefinition')}, running {svc.get('runningCount')}/{svc.get('desiredCount')}")
+          for e in errors:
+              print(f"::error::{e}")
+          sys.exit(1 if errors else 0)
+          PY
+
+      - name: Check /healthz and /readyz
+        run: |
+          API_URL="$(terraform output -raw api_url)"
+          for path in /healthz /readyz; do
+            ok=""
+            for attempt in 1 2 3 4 5 6; do
+              code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "${API_URL}${path}" || true)"
+              if [[ "$code" == "200" ]]; then ok=1; break; fi
+              echo "${path}: HTTP ${code:-error} (attempt ${attempt}/6)"
+              sleep 10
+            done
+            [[ -n "$ok" ]] || { echo "::error::${path} did not return 200; the service stays on the new revision. Fix forward or run a deliberate rollback release."; exit 1; }
+            echo "${path}: HTTP 200"
+          done
+
+      - name: Deployment summary
+        if: always()
+        run: |
+          {
+            echo "### Result"
+            echo "- DB-init task definition: \`$(terraform output -raw db_init_task_definition_arn 2>/dev/null || echo unknown)\`"
+            echo "- API task definition: \`$(terraform output -raw api_task_definition_arn 2>/dev/null || echo unknown)\`"
+            echo "- Job status: ${{ job.status }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Plan files contain state data: never uploaded, removed from the runner.
+      - name: Remove plan files
+        if: always()
+        run: rm -f "$RUNNER_TEMP"/phase1.tfplan "$RUNNER_TEMP"/phase2.tfplan "$RUNNER_TEMP"/phase1.json "$RUNNER_TEMP"/phase2.json "$RUNNER_TEMP"/service.json

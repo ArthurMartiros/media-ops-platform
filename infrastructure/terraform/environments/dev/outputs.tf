@@ -113,6 +113,11 @@ output "db_init_task_definition_arn" {
   value       = aws_ecs_task_definition.db_init.arn
 }
 
+output "db_init_image" {
+  description = "Digest-pinned media-api image of the DB-init migrate step, as last applied (release.auto.tfvars)"
+  value       = var.db_init_image
+}
+
 output "db_init_log_group_name" {
   value = aws_cloudwatch_log_group.db_init.name
 }
@@ -138,6 +143,11 @@ output "register_user_task_definition_arn" {
 output "api_task_definition_arn" {
   description = "media-api task definition (revision-qualified)"
   value       = aws_ecs_task_definition.api.arn
+}
+
+output "api_image" {
+  description = "Digest-pinned media-api image of the API service task, as last applied (release.auto.tfvars)"
+  value       = var.api_image
 }
 
 output "api_log_group_name" {
