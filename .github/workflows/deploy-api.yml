@@ -27,6 +27,11 @@ on:
         required: false
         default: false
         type: boolean
+      verify_oidc_only:
+        description: "Only print the OIDC sub and aud claims for dev-deploy (no AWS calls, no deployment)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -79,9 +84,68 @@ jobs:
       - name: Terraform Test
         run: terraform test -no-color
 
+  # Prints the claims the deploy role's trust policy must match. Requests an
+  # OIDC token for sts.amazonaws.com but never authenticates to AWS, and never
+  # prints or stores the token itself.
+  verify-oidc:
+    name: Verify OIDC claims (no AWS calls)
+    needs: checks
+    if: ${{ inputs.verify_oidc_only }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    environment: dev-deploy
+
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Require main branch
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [[ "$REF" != "refs/heads/main" ]]; then
+            echo "::error::Runs only from refs/heads/main (this run is on ${REF})."
+            exit 1
+          fi
+
+      - name: Print OIDC sub and aud
+        run: |
+          python3 -I - <<'PY'
+          import base64, json, os, sys, urllib.error, urllib.parse, urllib.request
+
+          url = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL")
+          bearer = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN")
+          if not url or not bearer:
+              print("::error::No OIDC token request URL; the job needs id-token: write")
+              sys.exit(1)
+
+          parts = urllib.parse.urlsplit(url)
+          query = urllib.parse.urlencode(urllib.parse.parse_qsl(parts.query) + [("audience", "sts.amazonaws.com")])
+          request = urllib.request.Request(
+              urllib.parse.urlunsplit(parts._replace(query=query)),
+              headers={"Authorization": f"Bearer {bearer}", "Accept": "application/json"},
+          )
+          try:
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  token = json.load(response)["value"]
+          except urllib.error.HTTPError as err:
+              print(f"::error::OIDC token request failed with HTTP {err.code}")
+              sys.exit(1)
+
+          # The token stays in this process: only two decoded claims are printed.
+          payload = token.split(".")[1]
+          claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+          del token, payload
+          print(f"OIDC sub: {claims.get('sub')}")
+          print(f"OIDC aud: {claims.get('aud')}")
+          PY
+
   deploy:
     name: Deploy (DB init, then API)
     needs: checks
+    if: ${{ !inputs.verify_oidc_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
 
