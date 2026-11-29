@@ -88,27 +88,114 @@ migrated before the API moves to a new image. Both are set only in
 
 ### Releasing a new image
 
-Use the `image_uri` output of the `publish` job in
-`.github/workflows/publish-api.yml`
-(`099989192901.dkr.ecr.eu-central-1.amazonaws.com/media-api@sha256:…`).
+Releases are deployed by the GitHub Actions workflow
+[`.github/workflows/deploy-api.yml`](../../.github/workflows/deploy-api.yml)
+("Deploy media-api to ECS (dev)").
 
-1. **Migrate first.** Set `db_init_image` to the new `image_uri` in
-   `release.auto.tfvars`. Plan: expect only `aws_ecs_task_definition.db_init`
-   to be replaced. Apply, then run
-   [`run-db-init.sh`](dev-database-init.md#run) and require all three
-   containers to exit 0.
-2. **Then the API.** Set `api_image` to the same value. Plan: expect only
-   `aws_ecs_task_definition.api` to be replaced and `aws_ecs_service.api`
-   updated. Apply.
-3. **Verify.** Wait for the service to stabilise
-   (`aws ecs wait services-stable --cluster media-ops-platform-dev --services media-api`),
-   then check `GET <api_url>/healthz` and `/readyz`.
+**1. Record the release.** Take the `image_uri` output of the `publish` job
+in `.github/workflows/publish-api.yml`
+(`099989192901.dkr.ecr.eu-central-1.amazonaws.com/media-api@sha256:…`). Set
+**both** `db_init_image` and `api_image` in
+`infrastructure/terraform/environments/dev/release.auto.tfvars` to it, and
+merge that change to `main`. The workflow refuses a release that changes
+`db_init_image` without moving `api_image` to the same image.
 
-Migrations must stay compatible with the previous API image: old and new
-tasks run side by side during the rollout. Superseded API task-definition
-revisions remain ACTIVE because `skip_destroy` is enabled, allowing the
-service to be rolled back to a previous revision. Clean up old revisions
-deliberately; Terraform destroy does not deregister them.
+**2. Run the workflow.** GitHub → Actions → **Deploy media-api to ECS (dev)**
+→ Run workflow, branch **`main`**, with the defaults for a normal release:
+
+| Input | Normal release | Meaning |
+|---|---|---|
+| `api_rollback` | `false` | See [API-only rollback](#api-only-rollback) |
+| `verify_oidc_only` | `false` | See [OIDC check](#oidc-check) |
+
+The workflow is manual only, and every job first checks that it runs on
+`refs/heads/main`. The deploy job authenticates to AWS with **GitHub OIDC**
+(no stored AWS keys): it assumes the role in the `dev-deploy` environment
+variable `AWS_DEPLOY_ROLE_ARN`, in `AWS_REGION` (`eu-central-1`).
+
+**`dev-deploy` environment:** it currently restricts deployments to the
+`main` branch, but it has **no required-reviewer approval gate**. A
+deployment starts as soon as someone runs the workflow.
+
+**3. What the workflow does.**
+
+1. **Offline checks:** `terraform fmt`, `validate` and the dev tests.
+2. **Release rules:** reads the desired images from `release.auto.tfvars`
+   and the deployed ones from the Terraform outputs `db_init_image` and
+   `api_image`. It stops if the registered API task definition doesn't match
+   the `api_image` output (drift).
+3. **Phase 1, DB init:** plans with the API image pinned to the deployed
+   value, so only the `media-api-db-init` task definition can change. A plan
+   guard rejects anything else. If the plan has changes, it is applied (a new
+   DB-init revision is registered). Then
+   [`run-db-init.sh`](dev-database-init.md#run) runs the DB-init task. All
+   three containers (`create-roles`, `migrate`, `grant-privileges`) must exit
+   0. DB init runs on every deployment; it is idempotent.
+4. **Phase 2, API:** runs **only after DB init succeeded**. Plans from
+   `release.auto.tfvars`; the guard allows only the `media-api` task
+   definition replacement and the `media-api` service update. If the plan
+   has changes, it is applied.
+5. **Verification:** waits for the ECS service to become stable, then
+   requires one PRIMARY deployment on the new task definition with
+   `rolloutState` `COMPLETED`, no other deployments, and running = desired
+   (1 task). Finally `GET <api_url>/healthz` and `/readyz` must return
+   HTTP 200.
+
+Plans are saved on the runner, never uploaded, and deleted at the end. The
+job runs in the `terraform-dev-state` concurrency group, so it never
+overlaps the Terraform CI plan, and Terraform state locking stays enabled.
+
+#### OIDC check
+
+Running the workflow with `verify_oidc_only = true` only prints the OIDC
+`sub` and `aud` claims the deploy role's trust policy must match. It makes
+no AWS calls and **does not deploy**: the deploy job is skipped.
+
+#### API-only rollback
+
+`api_rollback = true` allows `api_image` to differ from `db_init_image`, so
+the API can be moved back to an earlier image. It is an **operator
+assertion**, not an automatic rollback and not a schema check: the workflow
+doesn't verify that the older image works with the current database.
+media-api refuses to start against a database migrated by a newer release,
+so this is only safe when no migrations were added since that image. Leave
+it `false` for normal releases.
+
+#### Failure and recovery
+
+- **A plan guard rejects a plan:** nothing in that phase is applied. Inspect
+  the plan output for the unexpected change before running again.
+- **DB init fails** (a container exits non-zero): the workflow stops before
+  phase 2, so the API keeps running its previous image. Read the
+  `db-init/*` log streams and fix forward with a new image.
+- **The DB-init task waiter times out, or the launch outcome is unknown:** the
+  task may still be running. Inspect the actual ECS task (cluster
+  `media-ops-platform-dev`, `startedBy=db-init-manual`) and all three
+  container exit codes before considering a retry. **Don't rerun blindly**: a
+  second task would run concurrently.
+- **No automatic rollback across database migrations.** If the rollout or
+  the health checks fail after phase 1 migrated the database, fix forward
+  with a new release. ECS's circuit breaker may return the service to the
+  previous revision, but new tasks with an older image will refuse to start
+  against the migrated schema.
+- **Service-only change rejected:** after a circuit-breaker rollback, the
+  next phase-2 plan may propose only a service update (back to the revision
+  in state). The guard rejects that; investigate, then release deliberately.
+
+Superseded API task-definition revisions remain ACTIVE because
+`skip_destroy` is enabled, so they stay available for the service. Clean up
+old revisions deliberately; Terraform destroy does not deregister them.
+
+#### Example: successful release
+
+| | |
+|---|---|
+| Commit | `5733b2f` |
+| Image digest | `sha256:17fb85d79b594f8146ca5a6d88c477abeb080ae66384154952c2e7808d958054` |
+| DB-init task definition | `media-api-db-init:2` |
+| API task definition | `media-api:2` |
+| ECS service | 1 desired / 1 running |
+| `/healthz`, `/readyz` | HTTP 200 |
 
 **Container:**
 - Read-only root filesystem, all Linux capabilities dropped. It runs as the
