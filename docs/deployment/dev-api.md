@@ -71,6 +71,17 @@ circuit breaker stops it.
 - **Cookies.** Signed cookies only reach CloudFront when the API and
   CloudFront share a parent domain (`CLOUDFRONT_COOKIE_DOMAIN`), which needs
   a custom domain.
+- **CloudFront TLS.** The distribution uses the default `*.cloudfront.net`
+  certificate, which still accepts TLS 1.0 and 1.1. Raising the minimum
+  (for example `TLSv1.2_2021`) needs a custom domain and an ACM certificate.
+- **No access logging.** Neither S3 server access logs nor CloudFront logs
+  are enabled, so media reads and uploads can't be audited.
+- **Old upload versions are kept.** Noncurrent versions under `uploads/` are
+  retained indefinitely in dev (the expiry rule is off); see
+  [media-bucket-access.md](../security/media-bucket-access.md).
+- **No orphan cleanup.** Nothing deletes orphaned objects in S3 (for
+  example sources of abandoned uploads). The pending-upload cleaner only
+  marks database records as failed.
 
 ## What it creates
 
@@ -205,6 +216,62 @@ old revisions deliberately; Terraform destroy does not deregister them.
   ignores the image's Docker `HEALTHCHECK`, so it is repeated in the task
   definition.
 - Stop timeout 30 s, above the app's default 20 s drain.
+
+## Monitoring
+
+Defined in `infrastructure/terraform/environments/dev/monitoring.tf`.
+
+| | |
+|---|---|
+| Alarm | `media-ops-platform-dev-api-healthy-hosts` |
+| Condition | `AWS/ApplicationELB` `HealthyHostCount`, `Minimum` below 1 for 2 of 2 one-minute periods (media-api target group) |
+| Missing data | Not breaching: ALB metrics can be absent while the API is idle |
+| Notification | SNS topic `media-ops-platform-dev-alerts`, on entering ALARM only (no recovery message) |
+
+The topic policy lets only this alarm (via `cloudwatch.amazonaws.com`, this
+account) publish to the topic.
+
+**Email subscription (manual).** Terraform doesn't manage it. In the SNS
+console, open the topic → Create subscription → protocol `Email`, then the
+recipient must click the confirmation link. It stays `PendingConfirmation`
+until then.
+
+**Test delivery without triggering the alarm.** In the SNS console, open
+the topic → Publish message, with a subject such as "media-api alert test".
+The confirmed address should receive it. Don't force the alarm state for
+this.
+
+**When the alarm fires:**
+
+1. **ECS service events:** ECS → cluster `media-ops-platform-dev` → service
+   `media-api` → Events (failed starts, unhealthy targets, circuit breaker).
+2. **Stopped task reason:** the service's stopped tasks → stopped reason and
+   container exit code (for example an image pull failure or a startup
+   error).
+3. **ALB target health:** EC2 → Target groups → `media-ops-platform-dev-api`
+   → Targets (health status and reason).
+4. **API logs:** CloudWatch log group `/ecs/media-ops-platform-dev/api`
+   (startup errors such as a missing CloudFront key or an unmigrated
+   database).
+5. **Endpoints:** `GET <api_url>/healthz` (process up) and `/readyz`
+   (dependencies ready).
+6. **Recent deployments:** the last "Deploy media-api to ECS (dev)" run and
+   the service's deployments (a rollout or a circuit-breaker rollback). See
+   [Failure and recovery](#failure-and-recovery).
+
+## Security boundaries
+
+| Component | Boundary |
+|---|---|
+| ALB | Internet-facing, port 80 (HTTP) from anywhere; forwards only to the tasks on 8080 |
+| ECS tasks | 8080 from the ALB only. Public IP (no NAT) but no other inbound. Egress: 443 to the internet, 5432 to RDS |
+| RDS | Private subnets, not publicly accessible; 5432 from the tasks only |
+| S3 | Public access fully blocked, ACLs disabled, every request must use TLS. Uploads only through short-lived presigned URLs |
+| CloudFront | Reads only `media/*` through Origin Access Control; requires signed cookies; redirects viewers to HTTPS |
+
+Details: [Network](#network), [Permissions](#permissions),
+[Permissions boundaries](#permissions-boundaries) and
+[media-bucket-access.md](../security/media-bucket-access.md).
 
 ## Configuration
 
