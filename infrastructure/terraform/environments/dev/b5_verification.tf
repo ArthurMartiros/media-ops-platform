@@ -1,11 +1,14 @@
-# TEMPORARY: B5 real-S3 verification role.
+# B5 real-S3 verification role, retained as a reusable infrastructure
+# verification fixture: it allows repeatable, narrowly scoped upload and
+# read-back checks against the dev bucket.
 #
 # Grants exactly the media-api runtime upload policy from modules/iam:
 # s3:PutObject and s3:GetObject on <dev bucket>/uploads/* with
 # s3:ResourceAccount pinned. No listing, deletion, ACL or media/* access.
 # Test-object cleanup is done with a separate administrator identity.
 #
-# Remove after B5: delete this file, then plan/apply (2 to destroy).
+# Separate from the ECS API runtime role (module.api_task_role in api.tf):
+# the running media-api service never uses this role.
 
 module "b5_verification_role" {
   source = "../../modules/iam"
@@ -32,13 +35,11 @@ module "b5_verification_role" {
   })
 
   tags = {
-    Purpose   = "B5RealS3Verification"
-    Temporary = "true"
-    RemoveAt  = "after-B5"
+    Purpose = "B5RealS3Verification"
   }
 }
 
 output "b5_verification_role_arn" {
-  description = "TEMPORARY B5 verification role ARN (removed with b5_verification.tf)"
+  description = "Retained B5 S3 verification role ARN"
   value       = module.b5_verification_role.role_arn
 }

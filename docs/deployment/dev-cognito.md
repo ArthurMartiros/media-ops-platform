@@ -70,10 +70,14 @@ JWKS URL are public.
 ## Prerequisites
 
 - The pool and client are applied with Terraform.
-- The Terraform identity has Cognito permissions. These are not created yet
-  and are proposed separately.
-- An operator identity has the Cognito admin permissions used below. These
-  are not created yet either.
+- The Terraform identity has Cognito permissions to manage the pool and
+  client. They come from a separate, administrator-managed IAM policy
+  (`MediaOpsDevCognitoDeploy`), not from this repository.
+- An operator identity needs the Cognito admin permissions used below
+  (`admin-create-user`, `admin-get-user`, `admin-update-user-attributes`,
+  `admin-user-global-sign-out`, `admin-disable-user`). These are separate
+  from the Terraform identity's permissions, managed outside this repository
+  and not documented here.
 
 ## Create a user
 

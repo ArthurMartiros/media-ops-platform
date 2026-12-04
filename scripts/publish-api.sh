@@ -31,7 +31,13 @@ if [[ -n "$(git -C "$BACKEND_DIR" status --porcelain)" ]]; then
   exit 1
 fi
 
-GIT_SHA="$(git -C "$BACKEND_DIR" rev-parse --short=12 HEAD)"
+# Full 40-character commit SHA: the same image tag and VERSION as
+# .github/workflows/publish-api.yml.
+GIT_SHA="$(git -C "$BACKEND_DIR" rev-parse HEAD)"
+if [[ ! "$GIT_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+  echo "ERROR: Unexpected commit SHA format: $GIT_SHA" >&2
+  exit 1
+fi
 
 # Verify AWS identity
 ACCOUNT_ID="$(aws sts get-caller-identity \

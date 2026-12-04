@@ -35,7 +35,8 @@ this bucket, because it would replace this one. It has two statements:
 | Role | Module | Status | S3 access |
 |---|---|---|---|
 | `GitHubActions-ECR-media-api` | `github-ecr-publisher` | Deployed | None (ECR push for `media-api` only) |
-| `media-ops-platform-dev-api-task` (media-api ECS task role) | `iam`, as `module.api_task_role` in `environments/dev/api.tf` | Defined; not applied yet | `PutObject` and `GetObject` on `uploads/*` |
+| `media-ops-platform-dev-api-task` (media-api ECS task role) | `iam`, as `module.api_task_role` in `environments/dev/api.tf` | Deployed | `PutObject` and `GetObject` on `uploads/*` |
+| `media-api-b5-verification-dev` (B5 S3 verification role; separate from the ECS API task role and not used by the ECS service). Trust: only the IAM user `securemedia-terraform` may assume it | `iam`, as `module.b5_verification_role` in `environments/dev/b5_verification.tf` | Deployed (verification fixture) | `PutObject` and `GetObject` on `uploads/*`, with `s3:ResourceAccount` pinned to the bucket owner account |
 | Processing (future) | — | Not designed | Will need `s3:GetObjectVersion` on `uploads/*` and write access to `media/*` |
 
 ## Browser upload CORS
